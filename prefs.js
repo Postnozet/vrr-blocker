@@ -1,4 +1,5 @@
 import Adw from 'gi://Adw';
+import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
@@ -76,12 +77,121 @@ export default class VrrBlockerPrefs extends ExtensionPreferences {
             }
         };
         
+
+        // Import / Export
+        const showToast = (message) => {
+            if (typeof window.add_toast === 'function')
+                window.add_toast(new Adw.Toast({title: message, timeout: 3}));
+        };
+
+        const isDismissed = (error) =>
+            error.matches?.(Gtk.DialogError, Gtk.DialogError.DISMISSED) ||
+            error.matches?.(Gtk.DialogError, Gtk.DialogError.CANCELLED);
+
+        const makeJsonDialog = (title) => {
+            const filter = new Gtk.FileFilter();
+            filter.set_name("JSON files");
+            filter.add_mime_type("application/json");
+            filter.add_pattern("*.json");
+
+            const filters = new Gio.ListStore({item_type: Gtk.FileFilter});
+            filters.append(filter);
+
+            return new Gtk.FileDialog({
+                title,
+                filters,
+                default_filter: filter
+            });
+        };
+
+        const exportList = () => {
+            const dialog = makeJsonDialog("Export blacklist");
+            dialog.set_initial_name("vrr-blacklist.json");
+
+            dialog.save(window, null, (self, result) => {
+                try {
+                    const file = self.save_finish(result);
+                    const json = JSON.stringify(settings.get_strv('blacklist'), null, 2) + "\n";
+                    file.replace_contents(
+                        new TextEncoder().encode(json), null, false,
+                        Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+                    showToast("List exported");
+                } catch (e) {
+                    if (!isDismissed(e)) {
+                        console.debug(`[VRR Blocker] Export failed: ${e.message}`);
+                        showToast("Export failed");
+                    }
+                }
+            });
+        };
+
+        const importList = () => {
+            const dialog = makeJsonDialog("Import blacklist");
+
+            dialog.open(window, null, (self, result) => {
+                try {
+                    const file = self.open_finish(result);
+                    const [, contents] = file.load_contents(null);
+                    const data = JSON.parse(new TextDecoder().decode(contents));
+
+                    const list = Array.isArray(data) ? data : data?.blacklist;
+                    if (!Array.isArray(list))
+                        throw new Error("Unsupported JSON structure");
+
+                    const current = settings.get_strv('blacklist');
+                    const known = new Set(current);
+                    const added = [];
+                    for (const item of list) {
+                        if (typeof item !== 'string')
+                            continue;
+                        const value = item.trim();
+                        if (value.length === 0 || known.has(value))
+                            continue;
+                        known.add(value);
+                        added.push(value);
+                    }
+
+                    settings.set_strv('blacklist', [...current, ...added]);
+                    updateList();
+                    showToast(added.length > 0
+                        ? `Imported ${added.length} new item${added.length === 1 ? '' : 's'}`
+                        : "Nothing new to import");
+                } catch (e) {
+                    if (!isDismissed(e)) {
+                        console.debug(`[VRR Blocker] Import failed: ${e.message}`);
+                        showToast("Import failed");
+                    }
+                }
+            });
+        };
+
+        const importButton = new Gtk.Button({
+            label: "Import",
+            tooltip_text: "Import list from a JSON file",
+            valign: Gtk.Align.CENTER
+        });
+        importButton.add_css_class("suggested-action");
+        importButton.connect('clicked', importList);
+
+        const exportButton = new Gtk.Button({
+            label: "Export",
+            tooltip_text: "Export list to a JSON file",
+            valign: Gtk.Align.CENTER
+        });
+        exportButton.connect('clicked', exportList);
+
+        // Add Import / Export buttons
+        const buttonBox = new Gtk.Box({orientation: Gtk.Orientation.HORIZONTAL, spacing: 6});
+        buttonBox.append(importButton);
+        buttonBox.append(exportButton);
+        settingsGroup.set_header_suffix(buttonBox);
+
         // Help
         const helpGroup = new Adw.PreferencesGroup({
-            title: "How to check the WM_CLASS"
+            title: "How to Check the WM_CLASS"
         });
         const step1 = new Gtk.Label({
-            label: "1. Press <b>ALT + F2</b> and enter the command <tt><b>lg</b></tt>.",
+            label: "1. Press <b>Alt + F2</b> and enter the command <tt><b>lg</b></tt>.",
             use_markup: true,
             xalign: 0,
             wrap: true
